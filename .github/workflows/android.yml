@@ -2,7 +2,9 @@ name: VOXA Android Build
 
 on:
   push:
-    branches: [main, master]
+    branches:
+      - main
+      - master
   workflow_dispatch:
 
 permissions:
@@ -22,89 +24,115 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Validate source archive
-        shell: bash
+      - name: Validate source ZIP
         run: |
-          set -euo pipefail
-          test -f VOXA_android.zip || { echo "VOXA_android.zip is missing from repository root"; exit 1; }
+          set -e
+          test -f VOXA_android.zip
           unzip -tq VOXA_android.zip
 
-      - name: Set up Java 17
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Gradle 8.9
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK
+        run: |
+          yes | sdkmanager --licenses || true
+          sdkmanager \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+      - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Extract and detect Android project
-        shell: bash
+      - name: Extract and detect project
         run: |
-          set -euo pipefail
-          rm -rf "$RUNNER_TEMP/voxa-source"
-          mkdir -p "$RUNNER_TEMP/voxa-source"
-          unzip -q VOXA_android.zip -d "$RUNNER_TEMP/voxa-source"
-          SETTINGS="$(find "$RUNNER_TEMP/voxa-source" -type f -name settings.gradle -print -quit)"
+          set -e
+
+          mkdir -p "$RUNNER_TEMP/voxa"
+
+          unzip -q VOXA_android.zip \
+            -d "$RUNNER_TEMP/voxa"
+
+          SETTINGS=$(find "$RUNNER_TEMP/voxa" \
+            -type f \
+            \( -name settings.gradle \
+            -o -name settings.gradle.kts \) \
+            -print -quit)
+
           if [ -z "$SETTINGS" ]; then
-            echo "ERROR: settings.gradle not found in VOXA_android.zip"
-            find "$RUNNER_TEMP/voxa-source" -maxdepth 5 -type f | sort | head -200
+            echo "Gradle project not found"
             exit 1
           fi
-          PROJECT_DIR="$(dirname "$SETTINGS")"
-          test -f "$PROJECT_DIR/app/build.gradle" || { echo "ERROR: app/build.gradle not found beside settings.gradle"; exit 1; }
-          echo "VOXA_PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Detected project: $PROJECT_DIR"
 
-      - name: Configure permanent release signing
-        id: signing
-        shell: bash
-        env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          PROJECT_DIR=$(dirname "$SETTINGS")
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "Project detected: $PROJECT_DIR"
+
+      - name: Configure permanent signing
         run: |
-          set -euo pipefail
-          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
-            KEYSTORE="$RUNNER_TEMP/voxa-release.p12"
-            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE"
-            test -s "$KEYSTORE"
-            echo "VOXA_KEYSTORE_FILE=$KEYSTORE" >> "$GITHUB_ENV"
-            echo "VOXA_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-            echo "VOXA_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
-            echo "VOXA_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
-            echo "VOXA_SIGNING_MODE=release" >> "$GITHUB_ENV"
-            echo "Permanent release signing configured."
-          else
-            echo "VOXA_SIGNING_MODE=debug" >> "$GITHUB_ENV"
-            echo "WARNING: release signing secrets are incomplete. Building a DEBUG APK. It may not update an APK signed with another key."
-          fi
+          set -e
 
-      - name: Build APK
-        shell: bash
+          test -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}"
+          test -n "${{ secrets.ANDROID_KEYSTORE_PASSWORD }}"
+          test -n "${{ secrets.ANDROID_KEY_ALIAS }}"
+          test -n "${{ secrets.ANDROID_KEY_PASSWORD }}"
+
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" \
+            | base64 --decode \
+            > "$RUNNER_TEMP/voxa-release.jks"
+
+          echo "VOXA_KEYSTORE_FILE=$RUNNER_TEMP/voxa-release.jks" \
+            >> "$GITHUB_ENV"
+
+          echo "VOXA_KEYSTORE_PASSWORD=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" \
+            >> "$GITHUB_ENV"
+
+          echo "VOXA_KEY_ALIAS=${{ secrets.ANDROID_KEY_ALIAS }}" \
+            >> "$GITHUB_ENV"
+
+          echo "VOXA_KEY_PASSWORD=${{ secrets.ANDROID_KEY_PASSWORD }}" \
+            >> "$GITHUB_ENV"
+
+      - name: Build release APK
         run: |
-          set -euo pipefail
-          if [ "$VOXA_SIGNING_MODE" = "release" ]; then
-            gradle -p "$VOXA_PROJECT_DIR" --no-daemon clean assembleRelease
-            APK="$VOXA_PROJECT_DIR/app/build/outputs/apk/release/app-release.apk"
-          else
-            gradle -p "$VOXA_PROJECT_DIR" --no-daemon clean assembleDebug
-            APK="$VOXA_PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
-          fi
-          test -s "$APK" || { echo "APK output missing: $APK"; exit 1; }
-          cp "$APK" "$GITHUB_WORKSPACE/VOXA.apk"
-          echo "Built $VOXA_SIGNING_MODE APK: $GITHUB_WORKSPACE/VOXA.apk"
+          set -e
 
-      - name: Verify APK package and version
-        shell: bash
+          gradle -p "$PROJECT_DIR" \
+            --no-daemon \
+            clean assembleRelease
+
+          APK=$(find "$PROJECT_DIR/app/build/outputs/apk/release" \
+            -type f -name "*.apk" -print -quit)
+
+          test -s "$APK"
+
+          cp "$APK" VOXA.apk
+
+      - name: Verify APK
         run: |
-          set -euo pipefail
-          "$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/aapt" dump badging VOXA.apk | grep -E "package: name='com.voxa.studio'|versionCode='3'|versionName='1.0.2'"
+          set -e
 
-      - name: Upload stable APK artifact
+          AAPT=$(find "$ANDROID_HOME/build-tools" \
+            -name aapt -type f | sort -V | tail -1)
+
+          "$AAPT" dump badging VOXA.apk \
+            | grep "package: name='com.voxa.studio'"
+
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" \
+            -name apksigner -type f | sort -V | tail -1)
+
+          "$APKSIGNER" verify VOXA.apk
+
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: VOXA-Android
