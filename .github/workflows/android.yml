@@ -38,11 +38,14 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          accept-android-sdk-licenses: true
 
       - name: Install Android SDK
         run: |
-          yes | sdkmanager --licenses || true
-          sdkmanager \
+          set -e
+          sdkmanager --install \
             "platforms;android-35" \
             "build-tools;35.0.0"
 
@@ -78,28 +81,33 @@ jobs:
           echo "Project detected: $PROJECT_DIR"
 
       - name: Configure permanent signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -e
 
-          test -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}"
-          test -n "${{ secrets.ANDROID_KEYSTORE_PASSWORD }}"
-          test -n "${{ secrets.ANDROID_KEY_ALIAS }}"
-          test -n "${{ secrets.ANDROID_KEY_PASSWORD }}"
+          test -n "$ANDROID_KEYSTORE_BASE64"
+          test -n "$ANDROID_KEYSTORE_PASSWORD"
+          test -n "$ANDROID_KEY_ALIAS"
+          test -n "$ANDROID_KEY_PASSWORD"
 
-          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" \
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" \
             | base64 --decode \
             > "$RUNNER_TEMP/voxa-release.jks"
 
           echo "VOXA_KEYSTORE_FILE=$RUNNER_TEMP/voxa-release.jks" \
             >> "$GITHUB_ENV"
 
-          echo "VOXA_KEYSTORE_PASSWORD=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" \
+          echo "VOXA_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" \
             >> "$GITHUB_ENV"
 
-          echo "VOXA_KEY_ALIAS=${{ secrets.ANDROID_KEY_ALIAS }}" \
+          echo "VOXA_KEY_ALIAS=$ANDROID_KEY_ALIAS" \
             >> "$GITHUB_ENV"
 
-          echo "VOXA_KEY_PASSWORD=${{ secrets.ANDROID_KEY_PASSWORD }}" \
+          echo "VOXA_KEY_PASSWORD=$ANDROID_KEY_PASSWORD" \
             >> "$GITHUB_ENV"
 
       - name: Build release APK
@@ -110,9 +118,11 @@ jobs:
             --no-daemon \
             clean assembleRelease
 
-          APK=$(find "$PROJECT_DIR/app/build/outputs/apk/release" \
-            -type f -name "*.apk" -print -quit)
+          APK=$(find "$PROJECT_DIR" \
+            -type f -path "*/build/outputs/apk/release/*.apk" \
+            -print -quit)
 
+          test -n "$APK"
           test -s "$APK"
 
           cp "$APK" VOXA.apk
@@ -124,11 +134,15 @@ jobs:
           AAPT=$(find "$ANDROID_HOME/build-tools" \
             -name aapt -type f | sort -V | tail -1)
 
+          test -n "$AAPT"
+
           "$AAPT" dump badging VOXA.apk \
             | grep "package: name='com.voxa.studio'"
 
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" \
             -name apksigner -type f | sort -V | tail -1)
+
+          test -n "$APKSIGNER"
 
           "$APKSIGNER" verify VOXA.apk
 
